@@ -38,6 +38,12 @@ class CheckoutController extends Controller
                 'integer',
             ],
 
+            'coupon_code' => [
+                'nullable',
+                'string',
+                'max:100',
+            ],
+
             'payment_method' => [
                 'nullable',
                 'string',

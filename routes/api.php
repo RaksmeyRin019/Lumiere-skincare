@@ -11,7 +11,11 @@ use App\Http\Controllers\Api\SkinTypeController;
 use App\Http\Controllers\Api\AddressController;
 use App\Http\Controllers\Api\CartController;
 use App\Http\Controllers\Api\CheckoutController;
+use App\Http\Controllers\Api\CouponController;
+use App\Http\Controllers\Api\NotificationController;
 use App\Http\Controllers\Api\OrderController;
+use App\Http\Controllers\Api\PaymentController;
+use App\Http\Controllers\Api\WishlistController;
 
 /*
 |--------------------------------------------------------------------------
@@ -102,4 +106,35 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::patch('/{id}/cancel', 'cancel');
     });
 
+    // Wishlist
+    Route::prefix('wishlist')->controller(WishlistController::class)->group(function () {
+        Route::get('/', 'index');
+        Route::post('/', 'store');
+        Route::delete('/', 'clear');
+        Route::delete('/{id}', 'destroy');
+    });
+
+    Route::post('/coupons/validate', [CouponController::class, 'validateCoupon']);
+    Route::get('/my-coupons', [CouponController::class, 'history']);
+
+    // payment
+    Route::get('/my-orders/{id}/payment',[PaymentController::class, 'show']);
+    Route::post('/my-orders/{id}/payment',[PaymentController::class, 'store']);
+    Route::get('/my-payments',[PaymentController::class, 'history']);
+
+    // Notification
+    Route::prefix('notifications')->controller(NotificationController::class)->group(function () {
+        Route::get('/', 'index');
+        Route::get('/unread', 'unread');
+        Route::get('/unread-count', 'unreadCount');
+        Route::patch('/read-all', 'markAllAsRead');
+        Route::patch('/{id}/read', 'markAsRead');
+        Route::delete('/{id}', 'destroy');
+    });
+
 });
+
+    Route::prefix('coupons')->controller(CouponController::class)->group(function () {
+        Route::get('/', 'index');
+        Route::get('/{id}', 'show');
+    });

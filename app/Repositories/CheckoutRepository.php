@@ -5,6 +5,8 @@ namespace App\Repositories;
 use App\Interfaces\CheckoutRepositoryInterface;
 use App\Models\Address;
 use App\Models\Cart;
+use App\Models\Coupon;
+use App\Models\CouponUsage;
 use App\Models\Order;
 use App\Models\Product;
 use Illuminate\Support\Facades\DB;
@@ -46,9 +48,9 @@ class CheckoutRepository implements CheckoutRepositoryInterface
 
     public function placeOrder(int $userId, array $data): Order
     {
-        return DB::transaction(function () use ($userId, $data) {
+            return DB::transaction(function () use ($userId, $data) {
 
-            // Find and lock customer's active cart.
+            // 1. Find and lock customer's active cart.
             $cart = Cart::query()
                 ->where('user_id', $userId)
                 ->where('status', 'active')
@@ -61,7 +63,7 @@ class CheckoutRepository implements CheckoutRepositoryInterface
                 ]);
             }
 
-            // Lock cart items.
+            // 2. Lock cart items.
             $cartItems = $cart->items()
                 ->lockForUpdate()
                 ->get();
@@ -72,7 +74,7 @@ class CheckoutRepository implements CheckoutRepositoryInterface
                 ]);
             }
 
-            // Verify address belongs to authenticated customer.
+            // 3. Verify address belongs to authenticated customer.
             $address = Address::query()
                 ->where('user_id', $userId)
                 ->whereKey($data['address_id'])
@@ -89,9 +91,9 @@ class CheckoutRepository implements CheckoutRepositoryInterface
             $orderItems = [];
             $subtotal = 0;
 
+            // 4. Verify products, calculate subtotal and decrease stock.
             foreach ($cartItems as $cartItem) {
 
-                // Lock product to prevent concurrent stock changes.
                 $product = Product::query()
                     ->whereKey($cartItem->product_id)
                     ->lockForUpdate()
@@ -113,10 +115,12 @@ class CheckoutRepository implements CheckoutRepositoryInterface
                     ]);
                 }
 
-                // Use current database price, including discount.
                 $unitPrice = (float) $product->final_price;
 
-                $lineTotal = $unitPrice * $cartItem->quantity;
+                $lineTotal = round(
+                    $unitPrice * $cartItem->quantity,
+                    2
+                );
 
                 $subtotal += $lineTotal;
 
@@ -129,21 +133,126 @@ class CheckoutRepository implements CheckoutRepositoryInterface
                     'line_total' => $lineTotal,
                 ];
 
-                // Decrease stock.
                 $product->decrement('stock', $cartItem->quantity);
             }
 
-            // Initial shipping and tax rules.
-            $shippingFee = 0;
+            $subtotal = round($subtotal, 2);
+
+            // 5. Calculate coupon discount.
             $discountTotal = 0;
+            $coupon = null;
+
+            $couponCode = trim($data['coupon_code'] ?? '');
+
+            if ($couponCode !== '') {
+
+                // Lock coupon to prevent simultaneous usage-limit changes.
+                $coupon = Coupon::query()
+                    ->whereRaw('LOWER(code) = ?', [strtolower($couponCode)])
+                    ->lockForUpdate()
+                    ->first();
+
+                if (!$coupon) {
+                    throw ValidationException::withMessages([
+                        'coupon_code' => ['Coupon code not found.'],
+                    ]);
+                }
+
+                $now = now();
+
+                if (!$coupon->is_active) {
+                    throw ValidationException::withMessages([
+                        'coupon_code' => ['This coupon is inactive.'],
+                    ]);
+                }
+
+                if ($coupon->starts_at && $now->lt($coupon->starts_at)) {
+                    throw ValidationException::withMessages([
+                        'coupon_code' => ['This coupon is not available yet.'],
+                    ]);
+                }
+
+                if ($coupon->expires_at && $now->gt($coupon->expires_at)) {
+                    throw ValidationException::withMessages([
+                        'coupon_code' => ['This coupon has expired.'],
+                    ]);
+                }
+
+                if (
+                    $coupon->usage_limit !== null &&
+                    $coupon->used_count >= $coupon->usage_limit
+                ) {
+                    throw ValidationException::withMessages([
+                        'coupon_code' => ['Coupon usage limit has been reached.'],
+                    ]);
+                }
+
+                if ($subtotal < (float) $coupon->minimum_order_amount) {
+                    throw ValidationException::withMessages([
+                        'coupon_code' => [
+                            'Your order does not meet the minimum order amount.',
+                        ],
+                    ]);
+                }
+
+                // Check customer usage limit.
+                if ($coupon->usage_per_user !== null) {
+
+                    $usageCount = CouponUsage::query()
+                        ->where('coupon_id', $coupon->id)
+                        ->where('user_id', $userId)
+                        ->count();
+
+                    if ($usageCount >= $coupon->usage_per_user) {
+                        throw ValidationException::withMessages([
+                            'coupon_code' => [
+                                'You have reached the usage limit for this coupon.',
+                            ],
+                        ]);
+                    }
+                }
+
+                // Calculate percentage or fixed discount.
+                if ($coupon->type === 'percentage') {
+
+                    $discountTotal = $subtotal *
+                        ((float) $coupon->value / 100);
+
+                    if ($coupon->maximum_discount !== null) {
+                        $discountTotal = min(
+                            $discountTotal,
+                            (float) $coupon->maximum_discount
+                        );
+                    }
+
+                } elseif ($coupon->type === 'fixed') {
+
+                    $discountTotal = (float) $coupon->value;
+
+                } else {
+
+                    throw ValidationException::withMessages([
+                        'coupon_code' => ['Unsupported coupon discount type.'],
+                    ]);
+                }
+
+                // Discount cannot exceed subtotal.
+                $discountTotal = round(
+                    min($discountTotal, $subtotal),
+                    2
+                );
+            }
+
+            // 6. Calculate final order total.
+            $shippingFee = 0;
             $taxTotal = 0;
 
-            $total = $subtotal
-                + $shippingFee
-                + $taxTotal
-                - $discountTotal;
+            $total = round(
+                $subtotal + $shippingFee + $taxTotal - $discountTotal,
+                2
+            );
 
-            // Create order.
+            // 7. Create order.
             $order = Order::create([
                 'user_id' => $userId,
                 'address_id' => $address->id,
@@ -178,10 +287,24 @@ class CheckoutRepository implements CheckoutRepositoryInterface
                 'placed_at' => now(),
             ]);
 
-            // Create order items.
+            // 8. Create order items.
             $order->items()->createMany($orderItems);
 
-            // Clear cart after successful order creation.
+            // 9. Record coupon usage only if a coupon was applied.
+            if ($coupon) {
+
+                CouponUsage::create([
+                    'coupon_id' => $coupon->id,
+                    'user_id' => $userId,
+                    'order_id' => $order->id,
+                    'discount_amount' => $discountTotal,
+                    'used_at' => now(),
+                ]);
+
+                $coupon->increment('used_count');
+            }
+
+            // 10. Clear cart after successful order creation.
             $cart->items()->delete();
 
             return $order->load('items.product', 'address');
