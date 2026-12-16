@@ -120,6 +120,7 @@ class PaymentsRelationManager extends RelationManager
                     ->form([
                         TextInput::make('payment_reference')
                             ->label('Payment Reference')
+                            ->nullable()
                             ->maxLength(255),
 
                         TextInput::make('provider')
@@ -193,6 +194,11 @@ class PaymentsRelationManager extends RelationManager
 
                             $this->syncOrderPaymentStatus($order);
                         });
+
+                        \Filament\Notifications\Notification::make()
+                            ->title('Payment recorded successfully')
+                            ->success()
+                            ->send();
                     }),
             ])
             ->actions([

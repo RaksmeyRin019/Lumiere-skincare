@@ -3,6 +3,7 @@
 namespace App\Filament\Resources;
 
 use App\Filament\Resources\OrderResource\Pages;
+use App\Filament\Resources\OrderResource\Pages\OrderApproval;
 use App\Filament\Resources\OrderResource\RelationManagers;
 use App\Filament\Resources\OrderResource\RelationManagers\PaymentsRelationManager;
 use App\Models\Order;
@@ -15,6 +16,7 @@ use Filament\Forms\Components\Select;
 use Filament\Forms\Components\Textarea;
 use Filament\Forms\Components\TextInput;
 use Filament\Forms\Form;
+use Filament\Forms\Get;
 use Filament\Infolists\Components\RepeatableEntry;
 use Filament\Infolists\Components\TextEntry;
 use Filament\Infolists\Infolist;
@@ -27,6 +29,8 @@ use Filament\Tables\Actions\ViewAction;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Filters\TrashedFilter;
 use Filament\Tables\Table;
+use Filament\Forms\Set;
+use Filament\Notifications\Notification;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\SoftDeletingScope;
 use Illuminate\Support\Facades\DB;
@@ -60,7 +64,7 @@ class OrderResource extends Resource
                                 ->preload(),
 
                             Select::make('address_id')
-                                ->relationship('address', 'id')
+                                ->relationship('address', 'recipient_name')
                                 ->searchable()
                                 ->preload(),
 
@@ -172,9 +176,15 @@ class OrderResource extends Resource
                                     'processing' => 'Processing',
                                     'shipped' => 'Shipped',
                                     'delivered' => 'Delivered',
-                                    'cancelled' => 'Cancelled'
+                                    'cancelled' => 'Cancelled',
                                 ])
-                                ->default('pending'),
+                                ->default('pending')
+                                ->live()
+                                ->afterStateUpdated(function (Set $set, ?string $state) {
+                                    if ($state === 'delivered') {
+                                        $set('delivered_at', now());
+                                    }
+                                }),
 
                             Select::make('payment_status')
                                 ->required()
@@ -193,7 +203,8 @@ class OrderResource extends Resource
 
                             DateTimePicker::make('delivered_at')
                                 ->label('Delivered At')
-                                ->seconds(false),
+                                ->seconds(false)
+                                ->visible(fn (Get $get) => $get('status') === 'delivered'),
                         ])
                         ->columns(2),
                 ])
@@ -486,6 +497,13 @@ class OrderResource extends Resource
                             ]);
                         });
                     }),
+                Action::make('orderApproval')
+                    ->label('Order Approval')
+                    ->icon('heroicon-o-clipboard-document-check')
+                    ->color('success')
+                    ->url(fn (Order $record): string => OrderResource::getUrl('approval', [
+                        'record' => $record,
+                    ])),
             ])
             ->bulkActions([
                 BulkActionGroup::make([
@@ -508,6 +526,7 @@ class OrderResource extends Resource
             'create' => Pages\CreateOrder::route('/create'),
             'view' => Pages\ViewOrder::route('/{record}'),
             'edit' => Pages\EditOrder::route('/{record}/edit'),
+            'approval' => Pages\OrderApproval::route('/{record}/approval'),
         ];
     }
 
