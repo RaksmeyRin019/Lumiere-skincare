@@ -25,7 +25,8 @@ class AuthenticatedSessionController extends Controller
     /**
      * Handle an incoming authentication request.
      */
-    public function store(LoginRequest $request, GuestCartMerger $cartMerger): RedirectResponse {
+    public function store(LoginRequest $request,GuestCartMerger $cartMerger): RedirectResponse 
+    {
 
         $guestSessionId = $request->session()->getId();
 
@@ -35,6 +36,12 @@ class AuthenticatedSessionController extends Controller
 
         $cartMerger->merge($guestSessionId, (int) auth()->id());
 
+        // Check admin permission.
+        if (auth()->user()->can('access_admin_panel')) {
+            return redirect()->intended('/admin');
+        }
+
+        // Customer goes to storefront.
         return redirect()->intended(
             route('storefront.account', absolute: false)
         );

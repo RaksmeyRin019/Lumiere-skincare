@@ -5,18 +5,28 @@ namespace App\Http\Controllers;
 use App\Models\Address;
 use App\Models\Cart;
 use App\Models\Order;
+use App\Models\Payment;
 use App\Models\Product;
 use App\Models\ShippingMethod;
+use App\Services\PayWayService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Illuminate\Support\Str;
 use Illuminate\View\View;
+use Throwable;
 
 class CheckoutController extends Controller
 {
+
+    public function __construct(
+        protected PayWayService $payWayService
+    ) {}
+
     public function index(): View|RedirectResponse
     {
         $cart = $this->getActiveCart();
@@ -70,7 +80,8 @@ class CheckoutController extends Controller
         ));
     }
 
-    public function store(Request $request): RedirectResponse
+    
+    public function store(Request $request,PayWayService $payWayService): RedirectResponse|View 
     {
         $validated = $request->validate([
             'first_name' => ['required', 'string', 'max:100'],
@@ -79,13 +90,15 @@ class CheckoutController extends Controller
             'phone' => ['required', 'string', 'max:30'],
 
             'saved_address_id' => auth()->check()
-            ? [
-                'nullable',
-                'integer',
-                Rule::exists('addresses', 'id')
-                    ->where(fn ($query) => $query->where('user_id', auth()->id())),
-            ]
-            : ['prohibited'],
+                ? [
+                    'nullable',
+                    'integer',
+                    Rule::exists('addresses', 'id')
+                        ->where(fn ($query) =>
+                            $query->where('user_id', auth()->id())
+                        ),
+                ]
+                : ['prohibited'],
 
             'address_line_1' => [
                 'required_without:saved_address_id',
@@ -104,7 +117,6 @@ class CheckoutController extends Controller
             ],
 
             'province' => ['nullable', 'string', 'max:255'],
-
             'postal_code' => ['nullable', 'string', 'max:30'],
 
             'country' => [
@@ -127,6 +139,8 @@ class CheckoutController extends Controller
                 Rule::in([
                     'cash_on_delivery',
                     'bank_transfer',
+                    'aba_payway_khqr',
+                    'aba_payway_card',
                 ]),
             ],
         ]);
@@ -141,7 +155,6 @@ class CheckoutController extends Controller
                 ]);
             }
 
-            // Lock the cart while creating the order.
             $cart = Cart::query()
                 ->whereKey($cart->id)
                 ->lockForUpdate()
@@ -180,8 +193,8 @@ class CheckoutController extends Controller
             $subtotal = 0;
             $orderItems = [];
 
-            // Recheck current prices and stock on the server.
             foreach ($cartItems as $cartItem) {
+
                 $product = Product::query()
                     ->whereKey($cartItem->product_id)
                     ->lockForUpdate()
@@ -195,7 +208,8 @@ class CheckoutController extends Controller
 
                 if ($product->stock < $cartItem->quantity) {
                     throw ValidationException::withMessages([
-                        'cart' => "Only {$product->stock} unit(s) of {$product->name} are available.",
+                        'cart' =>
+                            "Only {$product->stock} unit(s) of {$product->name} are available.",
                     ]);
                 }
 
@@ -218,14 +232,12 @@ class CheckoutController extends Controller
             $shippingFee = (float) $shippingMethod->price;
             $total = $subtotal + $shippingFee;
 
-            // Save the shipping address for logged-in customers.
             $address = null;
 
             if (auth()->check()) {
 
                 if (! empty($validated['saved_address_id'])) {
 
-                    // Use an existing address belonging to this customer.
                     $address = Address::query()
                         ->where('user_id', auth()->id())
                         ->whereKey($validated['saved_address_id'])
@@ -233,14 +245,14 @@ class CheckoutController extends Controller
 
                 } else {
 
-                    // Save a new address to the customer's Address Book.
                     $address = Address::create([
                         'user_id' => auth()->id(),
                         'label' => 'Checkout Address',
                         'recipient_name' => $customerName,
                         'phone' => $validated['phone'],
                         'address_line_1' => $validated['address_line_1'],
-                        'address_line_2' => $validated['address_line_2'] ?? null,
+                        'address_line_2' =>
+                            $validated['address_line_2'] ?? null,
                         'city' => $validated['city'],
                         'province' => $validated['province'] ?? null,
                         'postal_code' => $validated['postal_code'] ?? null,
@@ -250,7 +262,6 @@ class CheckoutController extends Controller
                 }
             }
 
-            // Use the selected address or manually entered guest address.
             $shippingAddressLine1 = $address
                 ? $address->address_line_1
                 : $validated['address_line_1'];
@@ -274,7 +285,6 @@ class CheckoutController extends Controller
             $shippingCountry = $address
                 ? $address->country
                 : $validated['country'];
-
 
             $orderNumber = 'LM-' . Str::upper(Str::random(8));
 
@@ -307,6 +317,7 @@ class CheckoutController extends Controller
             ]);
 
             foreach ($orderItems as $item) {
+
                 $product = $item['product'];
 
                 $order->items()->create([
@@ -318,34 +329,209 @@ class CheckoutController extends Controller
                     'line_total' => $item['line_total'],
                 ]);
 
-                // Reduce stock after successful validation.
                 $product->decrement('stock', $item['quantity']);
             }
 
-            // Create the initial payment record.
+            $isAbaPayment = in_array(
+                $validated['payment_method'],
+                ['aba_payway_khqr', 'aba_payway_card'],
+                true
+            );
+
+            $paymentMethod = match ($validated['payment_method']) {
+                'aba_payway_khqr' => 'abapay_khqr',
+                'aba_payway_card' => 'cards',
+                default => $validated['payment_method'],
+            };
+
             $order->payments()->create([
                 'payment_reference' => $orderNumber,
-                'provider' => null,
-                'method' => $validated['payment_method'],
+                'provider' => $isAbaPayment ? 'ABA PayWay' : null,
+                'method' => $paymentMethod,
                 'amount' => $total,
                 'currency' => 'USD',
                 'status' => 'pending',
             ]);
 
-            // Clear the cart only after the order is created.
             $cart->items()->delete();
 
             return $orderNumber;
         });
 
-        // Remember the last order for guest confirmation access.
         session()->put('last_order_number', $orderNumber);
+
+        Log::info('Checkout payment method selected', [
+            'payment_method' => $validated['payment_method'],
+            'order_number' => $orderNumber,
+        ]);
+
+        /*
+        |--------------------------------------------------------------------------
+        | ABA Credit / Debit Card
+        |--------------------------------------------------------------------------
+        */
+
+        if ($validated['payment_method'] === 'aba_payway_card') {
+
+            $order = Order::query()
+                ->with('payments')
+                ->where('order_number', $orderNumber)
+                ->firstOrFail();
+
+            $payment = $order->payments()
+                ->where('method', 'cards')
+                ->firstOrFail();
+
+            $nameParts = preg_split(
+                '/\s+/',
+                trim($order->customer_name),
+                2
+            );
+
+            try {
+
+                Log::info('ABA CARD branch reached', [
+                    'order_number' => $orderNumber,
+                    'payment_method' => $payment->method,
+                ]);
+
+                
+                $cardCheckout = $payWayService->createCardCheckoutPayload([
+                    'tran_id' => $payment->payment_reference,
+                    'amount' => $payment->amount,
+                    'currency' => $payment->currency,
+
+                    'firstname' => $nameParts[0] ?? 'Customer',
+                    'lastname' => $nameParts[1] ?? '',
+                    'email' => $order->customer_email ?? '',
+                    'phone' => $order->customer_phone,
+                    'shipping' => $order->shipping_fee,
+
+                    // ABA payment callback URL
+                    'return_url' => route('payway.callback'),
+
+                    'cancel_url' => route(
+                        'storefront.order-success',
+                        ['orderNumber' => $orderNumber]
+                    ),
+
+                    'continue_success_url' => route(
+                        'storefront.order-success',
+                        ['orderNumber' => $orderNumber]
+                    ),
+                ]);
+
+                Log::info('ABA CALLBACK URL CHECK', [
+                    'return_url' => base64_decode(
+                        $cardCheckout['fields']['return_url'] ?? '',
+                        true
+                    ),
+                ]);
+                
+                Log::info('ABA CARD payload generated', [
+                    'order_number' => $orderNumber,
+                    'action_url' => $cardCheckout['action_url'],
+                    'payment_option' =>
+                        $cardCheckout['fields']['payment_option'] ?? null,
+                ]);
+
+                return view(
+                    'storefront.payment.card',
+                    compact('cardCheckout')
+                );
+
+            } catch (\Throwable $e) {
+
+                Log::error('ABA card payment failed.', [
+                    'order_number' => $orderNumber,
+                    'error' => $e->getMessage(),
+                ]);
+
+                return redirect()
+                    ->route('storefront.order-success', [
+                        'orderNumber' => $orderNumber,
+                    ])
+                    ->with('error', 'Unable to start ABA card payment.');
+            }
+        }
+
+        /*
+        |--------------------------------------------------------------------------
+        | ABA KHQR
+        |--------------------------------------------------------------------------
+        */
+
+        if ($validated['payment_method'] === 'aba_payway_khqr') {
+
+            $order = Order::query()
+                ->with('payments')
+                ->where('order_number', $orderNumber)
+                ->firstOrFail();
+
+            $payment = $order->payments()
+                ->where('method', 'abapay_khqr')
+                ->firstOrFail();
+
+            $nameParts = preg_split(
+                '/\s+/',
+                trim($order->customer_name),
+                2
+            );
+
+            try {
+
+                $purchase = $payWayService->createPurchase([
+                    'tran_id' => $payment->payment_reference,
+                    'amount' => $payment->amount,
+                    'currency' => $payment->currency,
+                    'firstname' => $nameParts[0] ?? 'Customer',
+                    'lastname' => $nameParts[1] ?? '',
+                    'email' => $order->customer_email ?? '',
+                    'phone' => $order->customer_phone,
+                    'shipping' => $order->shipping_fee,
+                ]);
+
+                Log::info('ABA KHQR PURCHASE RESPONSE', [
+                    'order_number' => $orderNumber,
+                    'response' => $purchase,
+                ]);
+
+                $payment->update([
+                    'gateway_response' => $purchase,
+                ]);
+
+                return redirect()->route(
+                    'storefront.payment.show',
+                    ['orderNumber' => $orderNumber]
+                );
+
+            } catch (\Throwable $e) {
+
+                Log::error('ABA KHQR payment failed.', [
+                    'order_number' => $orderNumber,
+                    'error' => $e->getMessage(),
+                ]);
+
+                return redirect()
+                    ->route('storefront.order-success', [
+                        'orderNumber' => $orderNumber,
+                    ])
+                    ->with('error', 'Unable to create ABA KHQR payment.');
+            }
+        }
+
+        /*
+        |--------------------------------------------------------------------------
+        | Cash on Delivery / Bank Transfer
+        |--------------------------------------------------------------------------
+        */
 
         return redirect()->route(
             'storefront.order-success',
             ['orderNumber' => $orderNumber]
         );
     }
+
 
     public function success(string $orderNumber): View
     {
@@ -387,5 +573,267 @@ class CheckoutController extends Controller
             ->where('status', 'active')
             ->latest()
             ->first();
+    }
+
+    public function showPayment(string $orderNumber)
+    {
+        $order = Order::query()
+            ->where('order_number', $orderNumber)
+            ->firstOrFail();
+
+        // Check order ownership.
+        if (auth()->check()) {
+            abort_unless(
+                (int) $order->user_id === (int) auth()->id(),
+                403
+            );
+        } else {
+            abort_unless(
+                session('last_order_number') === $order->order_number,
+                403
+            );
+        }
+
+        $payment = Payment::query()
+            ->where('order_id', $order->id)
+            ->where('method', 'abapay_khqr')
+            ->latest()
+            ->firstOrFail();
+
+        $gatewayResponse = $payment->gateway_response ?? [];
+
+        // Support both a direct purchase response and a nested purchase response.
+        $purchase = $gatewayResponse['purchase'] ?? $gatewayResponse;
+
+        if (
+            ($purchase['status']['code'] ?? null) !== '00' ||
+            empty($purchase['qrImage']) ||
+            empty($purchase['qrString'])
+        ) {
+            return redirect()
+                ->route('storefront.order-success', $order->order_number)
+                ->with('error', 'ABA payment information is not available.');
+        }
+
+        return view('storefront.payment.aba', compact(
+            'order',
+            'payment',
+            'purchase'
+        ));
+    }
+
+    public function verifyPayment(string $orderNumber)
+    {
+        $order = Order::query()
+            ->where('order_number', $orderNumber)
+            ->firstOrFail();
+
+        // Check order ownership.
+        if (auth()->check()) {
+            abort_unless(
+                (int) $order->user_id === (int) auth()->id(),
+                403
+            );
+        } else {
+            abort_unless(
+                session('last_order_number') === $order->order_number,
+                403
+            );
+        }
+
+        $payment = Payment::query()
+            ->where('order_id', $order->id)
+            ->where('method', 'abapay_khqr')
+            ->latest()
+            ->firstOrFail();
+
+        if ($payment->status === 'paid') {
+            return redirect()
+                ->route('storefront.order-success', $order->order_number)
+                ->with('success', 'Your payment has already been confirmed.');
+        }
+
+        try {
+            // Ask ABA to check the transaction.
+            $abaResponse = $this->payWayService->checkTransaction(
+                $payment->payment_reference
+            );
+
+            $paymentStatus = strtoupper(
+                $abaResponse['data']['payment_status'] ?? ''
+            );
+
+            $isApproved =
+                (string) ($abaResponse['status']['code'] ?? '') === '00'
+                && (int) ($abaResponse['data']['payment_status_code'] ?? -1) === 0
+                && $paymentStatus === 'APPROVED';
+
+            DB::transaction(function () use (
+                $payment,
+                $order,
+                $abaResponse,
+                $isApproved
+            ) {
+                $lockedPayment = Payment::query()
+                    ->whereKey($payment->id)
+                    ->lockForUpdate()
+                    ->firstOrFail();
+
+                $lockedOrder = Order::query()
+                    ->whereKey($order->id)
+                    ->lockForUpdate()
+                    ->firstOrFail();
+
+                // Preserve the original QR purchase response.
+                $gatewayResponse = $lockedPayment->gateway_response ?? [];
+
+                $gatewayResponse['verification'] = $abaResponse;
+
+                if ($isApproved) {
+                    $abaAmount = (float) (
+                        $abaResponse['data']['total_amount'] ?? 0
+                    );
+
+                    $abaCurrency = strtoupper(
+                        $abaResponse['data']['payment_currency'] ?? ''
+                    );
+
+                    $expectedAmount = (float) $lockedPayment->amount;
+                    $expectedCurrency = strtoupper($lockedPayment->currency);
+
+                    // Verify the amount and currency before marking paid.
+                    if (
+                        abs($abaAmount - $expectedAmount) > 0.01 ||
+                        $abaCurrency !== $expectedCurrency
+                    ) {
+                        throw new \RuntimeException(
+                            'ABA payment amount or currency does not match the order.'
+                        );
+                    }
+
+                    $lockedPayment->status = 'paid';
+                    $lockedPayment->transaction_id =
+                        $abaResponse['status']['tran_id']
+                        ?? $lockedPayment->payment_reference;
+                    $lockedPayment->paid_at = now();
+                    $lockedOrder->payment_status = 'paid';
+                }
+
+                $lockedPayment->gateway_response = $gatewayResponse;
+                $lockedPayment->save();
+
+                if ($isApproved) {
+                    $lockedOrder->save();
+                }
+            });
+
+            if ($isApproved) {
+                return redirect()
+                    ->route('storefront.order-success', $order->order_number)
+                    ->with('success', 'Your ABA payment was successful!');
+            }
+
+            if ($paymentStatus === 'PENDING') {
+                return back()->with(
+                    'info',
+                    'Your payment is still pending. Please complete the payment and check again.'
+                );
+            }
+
+            return back()->with(
+                'error',
+                'ABA has not confirmed your payment. Please check the payment status again.'
+            );
+
+        } catch (Throwable $e) {
+            Log::error('ABA storefront payment verification failed.', [
+                'order_number' => $order->order_number,
+                'error' => $e->getMessage(),
+            ]);
+
+            return back()->with(
+                'error',
+                'Unable to verify your payment right now. Please try again.'
+            );
+        }
+    }
+
+    public function uploadBankTransferReceipt(
+        Request $request,
+        string $orderNumber
+    ) {
+        $order = Order::query()
+            ->where('order_number', $orderNumber)
+            ->firstOrFail();
+
+        // Check customer ownership.
+        if (auth()->check()) {
+            abort_unless(
+                (int) $order->user_id === (int) auth()->id(),
+                403
+            );
+        } else {
+            abort_unless(
+                session('last_order_number') === $order->order_number,
+                403
+            );
+        }
+
+        // Only allow Bank Transfer orders.
+        abort_unless(
+            $order->payment_method === 'bank_transfer',
+            403
+        );
+
+        $payment = Payment::query()
+            ->where('order_id', $order->id)
+            ->where('method', 'bank_transfer')
+            ->latest()
+            ->firstOrFail();
+
+        // Do not accept receipts for completed payments.
+        if ($payment->status === 'paid') {
+            return back()->with(
+                'error',
+                'This payment has already been confirmed.'
+            );
+        }
+
+        $validated = $request->validate([
+            'receipt' => [
+                'required',
+                'image',
+                'mimes:jpg,jpeg,png,webp',
+                'max:5120',
+            ],
+        ]);
+
+        // Store receipt privately.
+        $newPath = Storage::disk('local')->putFile(
+            'payment-receipts',
+            $request->file('receipt')
+        );
+
+        $oldPath = $payment->receipt_path;
+
+        $payment->update([
+            'receipt_path' => $newPath,
+            'receipt_submitted_at' => now(),
+            'rejection_reason' => null,
+            'verified_by' => null,
+            'verified_at' => null,
+        ]);
+
+        // Delete the previous receipt after successful replacement.
+        if ($oldPath && $oldPath !== $newPath) {
+            Storage::disk('local')->delete($oldPath);
+        }
+
+        return redirect()
+            ->route('storefront.order-success', $order->order_number)
+            ->with(
+                'success',
+                'Your payment receipt was submitted successfully. Please wait for admin verification.'
+            );
     }
 }

@@ -35,4 +35,20 @@ return [
         ],
     ],
 
+    'payway' => [
+        'merchant_id' => env('PAYWAY_MERCHANT_ID'),
+        'public_key' => env('PAYWAY_PUBLIC_KEY'),
+        'api_url' => env('PAYWAY_API_URL'),
+        'environment' => env('PAYWAY_ENV', 'sandbox'),
+        'ios_scheme' => env('PAYWAY_IOS_SCHEME'),
+        'android_scheme' => env('PAYWAY_ANDROID_SCHEME'),
+    ],
+
+    'bank_transfer' => [
+        'bank' => env('BANK_TRANSFER_BANK'),
+        'account_name' => env('BANK_TRANSFER_ACCOUNT_NAME'),
+        'account_number' => env('BANK_TRANSFER_ACCOUNT_NUMBER'),
+        'currency' => env('BANK_TRANSFER_CURRENCY', 'USD'),
+    ],
+
 ];

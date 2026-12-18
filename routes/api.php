@@ -94,10 +94,7 @@ Route::middleware('auth:sanctum')->group(function () {
     });
 
     // Product Reviews (Authenticated)
-    Route::post(
-        '/products/{product}/reviews',
-        [ProductReviewController::class, 'store']
-    );
+    Route::post('/products/{product}/reviews',[ProductReviewController::class, 'store']);
 
     // Order Management
     Route::prefix('my-orders')->controller(OrderController::class)->group(function () {
@@ -121,6 +118,7 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::get('/my-orders/{id}/payment',[PaymentController::class, 'show']);
     Route::post('/my-orders/{id}/payment',[PaymentController::class, 'store']);
     Route::get('/my-payments',[PaymentController::class, 'history']);
+    Route::post('/my-orders/{id}/payment/verify',[PaymentController::class, 'verify']);
 
     // Notification
     Route::prefix('notifications')->controller(NotificationController::class)->group(function () {

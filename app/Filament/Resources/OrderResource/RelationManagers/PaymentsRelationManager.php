@@ -22,6 +22,8 @@ use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\SoftDeletingScope;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\HtmlString;
 use Illuminate\Validation\ValidationException;
 
 class PaymentsRelationManager extends RelationManager
@@ -98,6 +100,35 @@ class PaymentsRelationManager extends RelationManager
 
                 TextColumn::make('gateway_response.admin_refund.recorded_at')
                     ->label('Refund Date')
+                    ->placeholder('-')
+                    ->toggleable(),
+
+                TextColumn::make('receipt_path')
+                    ->label('Receipt')
+                    ->formatStateUsing(fn ($state) => filled($state) ? 'Uploaded' : 'Not uploaded')
+                    ->badge()
+                    ->color(fn ($state) => filled($state) ? 'success' : 'gray'),
+
+                TextColumn::make('receipt_submitted_at')
+                    ->label('Receipt Submitted')
+                    ->dateTime()
+                    ->placeholder('-')
+                    ->sortable(),
+
+                TextColumn::make('rejection_reason')
+                    ->label('Rejection Reason')
+                    ->limit(50)
+                    ->placeholder('-')
+                    ->toggleable(),
+
+                TextColumn::make('verifier.name')
+                    ->label('Reviewed By')
+                    ->placeholder('-')
+                    ->toggleable(),
+
+                TextColumn::make('verified_at')
+                    ->label('Reviewed At')
+                    ->dateTime()
                     ->placeholder('-')
                     ->toggleable(),
             ])
@@ -203,17 +234,70 @@ class PaymentsRelationManager extends RelationManager
             ])
             ->actions([
                 EditAction::make(),
+                Action::make('viewReceipt')
+                    ->label('View Receipt')
+                    ->icon('heroicon-o-eye')
+                    ->color('info')
+                    ->modalHeading('Customer Payment Receipt')
+                    ->modalWidth('4xl')
+                    ->modalSubmitAction(false)
+                    ->modalCancelActionLabel('Close')
+                    ->visible(fn (Payment $record) =>
+                        $record->method === 'bank_transfer'
+                        && filled($record->receipt_path)
+                        && Storage::disk('local')->exists($record->receipt_path)
+                    )
+                    ->modalContent(function (Payment $record) {
+                        $disk = Storage::disk('local');
+                        $path = $record->receipt_path;
+
+                        if (! $disk->exists($path)) {
+                            return new HtmlString(
+                                '<p class="text-danger-600">Receipt file not found.</p>'
+                            );
+                        }
+
+                        $mimeType = $disk->mimeType($path);
+
+                        if (! in_array($mimeType, [
+                            'image/jpeg',
+                            'image/png',
+                            'image/webp',
+                        ], true)) {
+                            return new HtmlString(
+                                '<p class="text-danger-600">Unsupported receipt image.</p>'
+                            );
+                        }
+
+                        $image = base64_encode($disk->get($path));
+
+                        return new HtmlString(
+                            '<div class="flex justify-center">
+                                <img
+                                    src="data:' . e($mimeType) . ';base64,' . $image . '"
+                                    alt="Customer payment receipt"
+                                    class="max-h-[70vh] max-w-full rounded-lg object-contain"
+                                >
+                            </div>'
+                        );
+                    }),
                 DeleteAction::make(),
                 Action::make('markAsPaid')
-                    ->label('Mark as Paid')
+                    ->label('Approve Payment')
                     ->icon('heroicon-o-check-circle')
                     ->color('success')
                     ->requiresConfirmation()
-                    ->modalHeading('Confirm Payment')
+                    ->modalHeading('Approve Customer Payment')
                     ->modalDescription(
-                        'Only confirm this action after you have verified that the money was received.'
+                        'Confirm only after checking the actual bank transaction and verifying the amount.'
                     )
-                    ->visible(fn (Payment $record) => $record->status === 'pending')
+                    ->visible(fn (Payment $record) =>
+                        $record->status === 'pending'
+                        && (
+                            $record->method !== 'bank_transfer'
+                            || filled($record->receipt_path)
+                        )
+                    )
                     ->action(function (Payment $record): void {
                         DB::transaction(function () use ($record) {
                             $order = Order::whereKey($record->order_id)
@@ -226,17 +310,34 @@ class PaymentsRelationManager extends RelationManager
 
                             if ($payment->status !== 'pending') {
                                 throw ValidationException::withMessages([
-                                    'payment' => 'Only pending payments can be marked as paid.',
+                                    'payment' => 'Only pending payments can be approved.',
+                                ]);
+                            }
+
+                            if (
+                                $payment->method === 'bank_transfer'
+                                && ! filled($payment->receipt_path)
+                            ) {
+                                throw ValidationException::withMessages([
+                                    'payment' => 'The customer must upload a receipt first.',
                                 ]);
                             }
 
                             $payment->update([
                                 'status' => 'paid',
                                 'paid_at' => now(),
+                                'verified_by' => auth()->id(),
+                                'verified_at' => now(),
+                                'rejection_reason' => null,
                             ]);
 
                             $this->syncOrderPaymentStatus($order);
                         });
+
+                        \Filament\Notifications\Notification::make()
+                            ->title('Payment approved successfully')
+                            ->success()
+                            ->send();
                     }),
 
                 Action::make('markAsFailed')
@@ -327,6 +428,48 @@ class PaymentsRelationManager extends RelationManager
 
                             $this->syncOrderPaymentStatus($order);
                         });
+                    }),
+
+                Action::make('rejectReceipt')
+                    ->label('Reject Receipt')
+                    ->icon('heroicon-o-x-circle')
+                    ->color('danger')
+                    ->form([
+                        Textarea::make('reason')
+                            ->label('Reason for rejection')
+                            ->required()
+                            ->maxLength(1000)
+                            ->rows(3),
+                    ])
+                    ->visible(fn (Payment $record) =>
+                        $record->method === 'bank_transfer'
+                        && $record->status === 'pending'
+                        && filled($record->receipt_path)
+                    )
+                    ->action(function (Payment $record, array $data): void {
+                        DB::transaction(function () use ($record, $data) {
+                            $payment = Payment::whereKey($record->id)
+                                ->lockForUpdate()
+                                ->firstOrFail();
+
+                            if ($payment->status !== 'pending') {
+                                throw ValidationException::withMessages([
+                                    'payment' => 'Only pending payments can be rejected.',
+                                ]);
+                            }
+
+                            $payment->update([
+                                'rejection_reason' => $data['reason'],
+                                'verified_by' => auth()->id(),
+                                'verified_at' => now(),
+                            ]);
+                        });
+
+                        \Filament\Notifications\Notification::make()
+                            ->title('Receipt rejected')
+                            ->body('The customer can upload a replacement receipt.')
+                            ->warning()
+                            ->send();
                     }),
             ])
             ->bulkActions([

@@ -3,20 +3,21 @@
 use Illuminate\Support\Facades\Route;
 
 // Models
-use App\Models\Product;
-use App\Models\Category;
-use App\Models\Brand;
 use App\Models\Banner;
+use App\Models\Brand;
+use App\Models\Category;
+use App\Models\Product;
 use App\Models\SkinType;
 
 // Controllers
+use App\Http\Controllers\AddressController;
 use App\Http\Controllers\CartController;
 use App\Http\Controllers\CheckoutController;
 use App\Http\Controllers\OrderController;
-use App\Http\Controllers\AddressController;
-use App\Http\Controllers\WishlistController;
-use App\Http\Controllers\ReviewController;
+use App\Http\Controllers\PayWayCallbackController;
 use App\Http\Controllers\ProfileController;
+use App\Http\Controllers\ReviewController;
+use App\Http\Controllers\WishlistController;
 
 /*
 |--------------------------------------------------------------------------
@@ -44,10 +45,12 @@ Route::get('/', function () {
         ->where('placement', 'homepage')
         ->where(fn ($query) => $query
             ->whereNull('starts_at')
-            ->orWhere('starts_at', '<=', now()))
+            ->orWhere('starts_at', '<=', now())
+        )
         ->where(fn ($query) => $query
             ->whereNull('ends_at')
-            ->orWhere('ends_at', '>=', now()))
+            ->orWhere('ends_at', '>=', now())
+        )
         ->orderBy('sort_order')
         ->get();
 
@@ -57,7 +60,6 @@ Route::get('/', function () {
         'banners'
     ));
 })->name('storefront.home');
-
 
 /*
 |--------------------------------------------------------------------------
@@ -120,7 +122,6 @@ Route::get('/shop', function () {
         'brands'
     ));
 })->name('storefront.shop');
-
 
 /*
 |--------------------------------------------------------------------------
@@ -195,7 +196,6 @@ Route::get('/products/{product}', function (Product $product) {
     ));
 })->name('storefront.product');
 
-
 /*
 |--------------------------------------------------------------------------
 | Storefront - Cart
@@ -214,7 +214,6 @@ Route::patch('/cart/items/{cartItem}', [CartController::class, 'update'])
 Route::delete('/cart/items/{cartItem}', [CartController::class, 'destroy'])
     ->name('storefront.cart.destroy');
 
-
 /*
 |--------------------------------------------------------------------------
 | Storefront - Checkout
@@ -232,11 +231,27 @@ Route::get('/order-success/{orderNumber}', [
     'success',
 ])->name('storefront.order-success');
 
-// Preview only
+// Order success preview
 Route::get('/order-success', function () {
     return view('storefront.order-success');
 })->name('storefront.order-success.preview');
 
+// Bank transfer receipt upload
+Route::post('/order-success/{orderNumber}/receipt', [
+    CheckoutController::class,
+    'uploadBankTransferReceipt',
+])->name('storefront.payment.receipt');
+
+/*
+|--------------------------------------------------------------------------
+| Payment Gateway - ABA PayWay
+|--------------------------------------------------------------------------
+*/
+
+Route::post('/payway/callback', [
+    PayWayCallbackController::class,
+    'handle',
+])->name('payway.callback');
 
 /*
 |--------------------------------------------------------------------------
@@ -269,7 +284,6 @@ Route::get('/collections', function () {
     return view('storefront.collections.index', compact('collections'));
 })->name('storefront.collections');
 
-
 /*
 |--------------------------------------------------------------------------
 | Storefront - Skin Concerns
@@ -290,7 +304,6 @@ Route::get('/skin-concerns', function () {
     return view('storefront.skin-concerns.index', compact('skinConcerns'));
 })->name('storefront.skin-concerns');
 
-
 /*
 |--------------------------------------------------------------------------
 | Storefront - About Us
@@ -300,7 +313,6 @@ Route::get('/skin-concerns', function () {
 Route::view('/about-us', 'storefront.about.index')
     ->name('storefront.about');
 
-
 /*
 |--------------------------------------------------------------------------
 | Customer Account - Authenticated Routes
@@ -309,36 +321,30 @@ Route::view('/about-us', 'storefront.about.index')
 
 Route::middleware('auth')->group(function () {
 
-    /*
-    |--------------------------------------------------------------------------
-    | Account Overview
-    |--------------------------------------------------------------------------
-    */
-
+    // Account Overview
     Route::get('/account', function () {
         return view('storefront.account.index');
     })->name('storefront.account');
 
-
-    /*
-    |--------------------------------------------------------------------------
-    | Customer Orders
-    |--------------------------------------------------------------------------
-    */
-
+    // Customer Orders
     Route::get('/my-orders', [OrderController::class, 'index'])
         ->name('storefront.orders');
 
     Route::get('/my-orders/{order}', [OrderController::class, 'show'])
         ->name('storefront.orders.show');
 
+    // Payment
+    Route::get('/payment/{orderNumber}', [
+        CheckoutController::class,
+        'showPayment',
+    ])->name('storefront.payment.show');
 
-    /*
-    |--------------------------------------------------------------------------
-    | Address Book
-    |--------------------------------------------------------------------------
-    */
+    Route::post('/payment/{orderNumber}/verify', [
+        CheckoutController::class,
+        'verifyPayment',
+    ])->name('storefront.payment.verify');
 
+    // Address Book
     Route::get('/my-addresses', [AddressController::class, 'index'])
         ->name('storefront.addresses');
 
@@ -356,13 +362,7 @@ Route::middleware('auth')->group(function () {
         'setDefault',
     ])->name('storefront.addresses.default');
 
-
-    /*
-    |--------------------------------------------------------------------------
-    | Wishlist
-    |--------------------------------------------------------------------------
-    */
-
+    // Wishlist
     Route::get('/my-wishlist', [WishlistController::class, 'index'])
         ->name('storefront.wishlist');
 
@@ -374,25 +374,13 @@ Route::middleware('auth')->group(function () {
         'destroy',
     ])->name('storefront.wishlist.destroy');
 
-
-    /*
-    |--------------------------------------------------------------------------
-    | Product Reviews
-    |--------------------------------------------------------------------------
-    */
-
+    // Product Reviews
     Route::post('/products/{product}/reviews', [
         ReviewController::class,
         'store',
     ])->name('storefront.reviews.store');
 
-
-    /*
-    |--------------------------------------------------------------------------
-    | Customer Profile
-    |--------------------------------------------------------------------------
-    */
-
+    // Customer Profile
     Route::get('/profile', [ProfileController::class, 'edit'])
         ->name('profile.edit');
 
@@ -401,9 +389,7 @@ Route::middleware('auth')->group(function () {
 
     Route::delete('/profile', [ProfileController::class, 'destroy'])
         ->name('profile.destroy');
-
 });
-
 
 /*
 |--------------------------------------------------------------------------
@@ -415,7 +401,6 @@ Route::get('/dashboard', function () {
     return view('dashboard');
 })->middleware(['auth', 'verified'])
     ->name('dashboard');
-
 
 /*
 |--------------------------------------------------------------------------

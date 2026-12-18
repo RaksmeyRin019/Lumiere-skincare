@@ -18,6 +18,11 @@ class Payment extends Model
         'transaction_id',
         'gateway_response',
         'paid_at',
+        'receipt_path',
+        'receipt_submitted_at',
+        'verified_by',
+        'verified_at',
+        'rejection_reason',
     ];
 
     protected function casts(): array
@@ -26,11 +31,18 @@ class Payment extends Model
             'amount' => 'decimal:2',
             'gateway_response' => 'array',
             'paid_at' => 'datetime',
+            'receipt_submitted_at' => 'datetime',
+            'verified_at' => 'datetime',
         ];
     }
 
     public function order(): BelongsTo
     {
         return $this->belongsTo(Order::class);
+    }
+
+    public function verifier(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'verified_by');
     }
 }
