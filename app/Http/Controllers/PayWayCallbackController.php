@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\Order;
 use App\Models\Payment;
 use App\Services\PaymentServiceInterface;
 use App\Services\PayWayService;
@@ -9,6 +10,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Cache;
 use Throwable;
 
 class PayWayCallbackController extends Controller
@@ -154,4 +156,88 @@ class PayWayCallbackController extends Controller
             ], 500);
         }
     }
+
+    
+    /**
+     * Check payment status for real-time frontend updates.
+     */
+    
+    public function status(string $orderNumber): JsonResponse
+    {
+        $order = Order::query()
+            ->where('order_number', $orderNumber)
+            ->first();
+
+        if (! $order) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Order not found.',
+            ], 404);
+        }
+
+        $payment = Payment::query()
+            ->where('order_id', $order->id)
+            ->where('provider', 'ABA PayWay')
+            ->where('method', 'abapay_khqr')
+            ->latest('id')
+            ->first();
+
+        if (! $payment) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Payment not found.',
+            ], 404);
+        }
+
+        // Already paid: no need to contact ABA again.
+        if (
+            $order->payment_status !== 'paid' &&
+            $payment->status !== 'paid'
+        ) {
+            // Prevent checking ABA on every browser poll.
+            $cacheKey = 'aba-payment-check:' . $payment->id;
+
+            if (Cache::add($cacheKey, true, now()->addSeconds(10))) {
+                try {
+                    $verificationResponse = $this->payWayService
+                        ->checkTransaction($payment->payment_reference);
+
+                    $userId = $order->user_id !== null
+                        ? (int) $order->user_id
+                        : null;
+
+                    $this->paymentService->verifyAndUpdatePayment(
+                        $userId,
+                        $order->id,
+                        $verificationResponse
+                    );
+                } catch (Throwable $exception) {
+                    Log::error('Automatic ABA payment verification failed.', [
+                        'order_number' => $order->order_number,
+                        'payment_reference' => $payment->payment_reference,
+                        'error' => $exception->getMessage(),
+                    ]);
+                }
+            }
+        }
+
+        // Read the latest database values after verification.
+        $order->refresh();
+        $payment->refresh();
+
+        $isPaid = $order->payment_status === 'paid'
+            || $payment->status === 'paid';
+
+        return response()->json([
+            'success' => true,
+            'order_number' => $order->order_number,
+            'payment_status' => $isPaid ? 'paid' : 'pending',
+            'is_paid' => $isPaid,
+            'message' => $isPaid
+                ? 'Payment Successful!'
+                : 'Waiting for payment.',
+        ]);
+    }
+
+
 }

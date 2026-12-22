@@ -45,14 +45,13 @@
         {{-- Main Payment Card --}}
         <div class="overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-xl shadow-slate-200/60">
 
-            {{-- ABA-inspired Header --}}
+            {{-- ABA Header --}}
             <div class="relative overflow-hidden bg-[#102B50] px-6 py-7 text-white sm:px-9">
 
                 <div class="absolute -right-12 -top-16 h-48 w-48 rounded-full border-[25px] border-white/5"></div>
                 <div class="absolute -bottom-20 -left-10 h-40 w-40 rounded-full bg-white/5"></div>
 
                 <div class="relative flex items-center justify-between gap-4">
-
                     <div>
                         <p class="text-xs font-medium uppercase tracking-widest text-blue-200">
                             Payment Gateway
@@ -70,10 +69,10 @@
                     <div class="flex h-14 w-14 items-center justify-center rounded-xl bg-white text-[#102B50] shadow-lg">
                         <span class="text-2xl font-black">ABA</span>
                     </div>
-
                 </div>
 
                 <div class="relative mt-7 flex items-center justify-between border-t border-white/15 pt-5">
+
                     <div>
                         <p class="text-xs text-blue-200">Order Number</p>
                         <p class="mt-1 text-sm font-semibold tracking-wide">
@@ -84,18 +83,18 @@
                     <div class="text-right">
                         <p class="text-xs text-blue-200">Payment Status</p>
 
-                        @if ($payment->status === 'paid')
-                            <span class="mt-1 inline-flex rounded-full bg-green-400/20 px-3 py-1 text-xs font-semibold text-green-200">
-                                Paid
-                            </span>
-                        @else
-                            <span class="mt-1 inline-flex rounded-full bg-amber-400/20 px-3 py-1 text-xs font-semibold text-amber-200">
-                                {{ ucfirst($payment->status) }}
-                            </span>
-                        @endif
+                        <span
+                            id="payment-status-badge"
+                            class="mt-1 inline-flex rounded-full px-3 py-1 text-xs font-semibold
+                            {{ $payment->status === 'paid'
+                                ? 'bg-green-400/20 text-green-200'
+                                : 'bg-amber-400/20 text-amber-200' }}"
+                        >
+                            {{ ucfirst($payment->status) }}
+                        </span>
                     </div>
-                </div>
 
+                </div>
             </div>
 
             {{-- Amount --}}
@@ -107,7 +106,7 @@
 
                 <div class="mt-2 flex items-center justify-center gap-2">
                     <span class="text-4xl font-bold tracking-tight text-[#102B50]">
-                        {{ number_format((float) $payment->amount, 2) }}
+                        ${{ number_format((float) $order->total, 2) }} USD
                     </span>
 
                     <span class="mt-3 text-sm font-semibold text-gray-500">
@@ -121,11 +120,13 @@
 
             </div>
 
-            {{-- QR Payment --}}
-            <div class="px-6 py-8 sm:px-9">
+            {{-- Pending Payment Content --}}
+            <div
+                id="payment-pending-content"
+                class="px-6 py-8 sm:px-9 {{ $payment->status === 'paid' ? 'hidden' : '' }}"
+            >
 
                 <div class="text-center">
-
                     <h3 class="text-lg font-bold text-[#172B4D]">
                         Scan to Pay
                     </h3>
@@ -134,7 +135,6 @@
                         Open ABA Mobile or another supported banking app
                         and scan the KHQR code below.
                     </p>
-
                 </div>
 
                 {{-- QR Image --}}
@@ -243,7 +243,7 @@
                     </details>
                 @endif
 
-                {{-- Verify Payment --}}
+                {{-- Manual Verification --}}
                 <div class="mt-8 border-t border-gray-100 pt-7">
 
                     <div class="text-center">
@@ -252,34 +252,72 @@
                         </p>
 
                         <p class="mt-1 text-xs text-gray-500">
-                            Check your transaction status below.
+                            You can manually check your transaction status.
                         </p>
                     </div>
 
-                    @if ($payment->status !== 'paid')
-                        <form
-                            method="POST"
-                            action="{{ route('storefront.payment.verify', $order->order_number) }}"
-                            class="mt-5"
-                        >
-                            @csrf
+                    <form
+                        method="POST"
+                        action="{{ route('storefront.payment.verify', $order->order_number) }}"
+                        class="mt-5"
+                    >
+                        @csrf
 
-                            <button
-                                type="submit"
-                                class="w-full rounded-xl border-2 border-[#102B50] bg-white px-6 py-4 text-sm font-bold text-[#102B50] transition hover:bg-[#102B50] hover:text-white"
-                            >
-                                I Have Completed Payment — Check Status
-                            </button>
-                        </form>
-                    @else
-                        <div class="mt-5 rounded-xl border border-green-200 bg-green-50 p-4 text-center">
-                            <p class="text-sm font-bold text-green-700">
-                                Payment successfully verified
-                            </p>
-                        </div>
-                    @endif
+                        <button
+                            type="submit"
+                            class="w-full rounded-xl border-2 border-[#102B50] bg-white px-6 py-4 text-sm font-bold text-[#102B50] transition hover:bg-[#102B50] hover:text-white"
+                        >
+                            I Have Completed Payment — Check Status
+                        </button>
+                    </form>
 
                 </div>
+
+            </div>
+
+            {{-- Payment Successful Content --}}
+            <div
+                id="payment-success-content"
+                class="{{ $payment->status === 'paid' ? '' : 'hidden' }} px-6 py-12 text-center sm:px-9"
+            >
+
+                <div class="mx-auto flex h-20 w-20 items-center justify-center rounded-full bg-green-100">
+
+                    <svg
+                        class="h-11 w-11 text-green-600"
+                        fill="none"
+                        stroke="currentColor"
+                        viewBox="0 0 24 24"
+                    >
+                        <path
+                            stroke-linecap="round"
+                            stroke-linejoin="round"
+                            stroke-width="2.5"
+                            d="M5 13l4 4L19 7"
+                        />
+                    </svg>
+
+                </div>
+
+                <h2 class="mt-6 text-2xl font-bold text-green-700">
+                    Payment Successful!
+                </h2>
+
+                <p class="mt-3 text-sm leading-6 text-gray-500">
+                    Your payment has been confirmed.
+                    Thank you for shopping with Lumiere Skincare.
+                </p>
+
+                <p class="mt-5 text-sm font-semibold text-[#102B50]">
+                    Order: {{ $order->order_number }}
+                </p>
+
+                <a
+                    href="{{ route('storefront.order-success', ['orderNumber' => $order->order_number]) }}"
+                    class="mt-7 inline-flex w-full items-center justify-center rounded-xl bg-[#102B50] px-6 py-4 text-sm font-bold text-white transition hover:bg-[#183D6C]"
+                >
+                    View Order
+                </a>
 
             </div>
 
@@ -305,4 +343,80 @@
     </div>
 
 </section>
+
+
+{{-- Real-time Payment Status Checking --}}
+@if ($payment->status !== 'paid')
+<script>
+document.addEventListener('DOMContentLoaded', function () {
+    // Use a relative URL so the current domain/tunnel is always used.
+    const statusUrl = @json(
+        url('/api/payway/orders/' . rawurlencode($order->order_number) . '/status')
+    );
+
+    const statusBadge = document.getElementById('payment-status-badge');
+    const pendingContent = document.getElementById('payment-pending-content');
+    const successContent = document.getElementById('payment-success-content');
+
+    let paymentConfirmed = false;
+    let paymentInterval = null;
+    let checking = false;
+
+    console.log('ABA payment polling started:', statusUrl);
+
+    async function checkPaymentStatus() {
+        if (paymentConfirmed || checking) return;
+
+        checking = true;
+
+        try {
+            const response = await fetch(statusUrl, {
+                method: 'GET',
+                headers: {
+                    'Accept': 'application/json'
+                },
+                cache: 'no-store'
+            });
+
+            console.log('Payment status HTTP:', response.status);
+
+            if (!response.ok) {
+                console.error('Payment status request failed:', response.status);
+                return;
+            }
+
+            const result = await response.json();
+
+            console.log('Payment status response:', result);
+
+            if (result.success && result.is_paid === true) {
+                paymentConfirmed = true;
+
+                if (paymentInterval) {
+                    clearInterval(paymentInterval);
+                }
+
+                statusBadge.textContent = 'Paid';
+                statusBadge.className =
+                    'mt-1 inline-flex rounded-full bg-green-400/20 px-3 py-1 text-xs font-semibold text-green-200';
+
+                pendingContent.classList.add('hidden');
+                successContent.classList.remove('hidden');
+
+                console.log('Payment successfully confirmed!');
+            }
+
+        } catch (error) {
+            console.error('Payment polling error:', error);
+        } finally {
+            checking = false;
+        }
+    }
+
+    checkPaymentStatus();
+
+    paymentInterval = setInterval(checkPaymentStatus, 3000);
+});
+</script>
+@endif
 @endsection

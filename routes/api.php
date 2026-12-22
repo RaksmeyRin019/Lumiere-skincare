@@ -16,6 +16,7 @@ use App\Http\Controllers\Api\NotificationController;
 use App\Http\Controllers\Api\OrderController;
 use App\Http\Controllers\Api\PaymentController;
 use App\Http\Controllers\Api\WishlistController;
+use App\Http\Controllers\PayWayCallbackController;
 
 /*
 |--------------------------------------------------------------------------
@@ -49,6 +50,22 @@ Route::get('/brands', [BrandController::class, 'index']);
 
 // Skin Types
 Route::get('/skin-types', [SkinTypeController::class, 'index']);
+
+/*
+|--------------------------------------------------------------------------
+| ABA PayWay Public Payment Status
+|--------------------------------------------------------------------------
+|
+| This route must stay outside auth:sanctum because guest customers
+| also need to check their payment status.
+|
+*/
+
+Route::get(
+    '/payway/orders/{orderNumber}/status',
+    [PayWayCallbackController::class, 'status']
+)->middleware('throttle:30,1')
+    ->name('api.payway.status');
 
 
 /*

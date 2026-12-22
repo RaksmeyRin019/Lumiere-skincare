@@ -248,10 +248,8 @@ Route::post('/order-success/{orderNumber}/receipt', [
 |--------------------------------------------------------------------------
 */
 
-Route::post('/payway/callback', [
-    PayWayCallbackController::class,
-    'handle',
-])->name('payway.callback');
+Route::post('/payway/callback', [PayWayCallbackController::class,'handle',])->name('payway.callback');
+// Route::get('/payway/orders/{orderNumber}/status',[PayWayCallbackController::class, 'status'])->middleware('throttle:30,1')->name('api.payway.status');
 
 /*
 |--------------------------------------------------------------------------

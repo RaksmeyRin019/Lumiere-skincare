@@ -226,7 +226,7 @@
                                 </span>
 
                                 <span>
-                                    ${{ number_format($payment->amount, 2) }}
+                                    ${{ number_format((float) $payment->amount + (float) $order->shipping_fee, 2) }}
                                 </span>
                             </div>
 

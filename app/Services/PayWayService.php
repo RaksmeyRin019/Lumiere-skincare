@@ -150,6 +150,14 @@ class PayWayService
             'debit_narration' => $debitNarration,
             'hash' => $hash,
         ];
+        Log::info('ABA KHQR PURCHASE AMOUNT CHECK', [
+            'transaction_id' => $transactionId,
+            'amount_sent' => $amount,
+            'shipping_sent' => $shipping,
+            'expected_total' => (float) $amount + (float) $shipping,
+            'currency' => $currency,
+            'payment_option' => $paymentOption,
+        ]);
 
         $response = Http::asMultipart()
             ->timeout(30)

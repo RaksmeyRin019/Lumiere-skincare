@@ -180,8 +180,9 @@ class PaymentRepository implements PaymentRepositoryInterface
                 return $payment->fresh('order');
             }
 
-            $expectedAmount = (float) $payment->amount
-                + (float) $order->shipping_fee;
+            // $expectedAmount = (float) $payment->amount
+            //     + (float) $order->shipping_fee;
+            $expectedAmount = (float) $payment->amount - (float) $payment->order->shipping_fee;
 
             $amountMatches = abs(
                 (float) ($data['total_amount'] ?? 0) - $expectedAmount

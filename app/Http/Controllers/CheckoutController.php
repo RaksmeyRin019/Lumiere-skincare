@@ -480,9 +480,12 @@ class CheckoutController extends Controller
 
             try {
 
+                $purchaseAmount = (float) $order->total
+                    - (float) $order->shipping_fee;
+
                 $purchase = $payWayService->createPurchase([
                     'tran_id' => $payment->payment_reference,
-                    'amount' => $payment->amount,
+                    'amount' => $purchaseAmount,
                     'currency' => $payment->currency,
                     'firstname' => $nameParts[0] ?? 'Customer',
                     'lastname' => $nameParts[1] ?? '',
@@ -698,7 +701,7 @@ class CheckoutController extends Controller
                         $abaResponse['data']['payment_currency'] ?? ''
                     );
 
-                    $expectedAmount = (float) $lockedPayment->amount;
+                    $expectedAmount = (float) $lockedPayment->amount - (float) $lockedOrder->shipping_fee;
                     $expectedCurrency = strtoupper($lockedPayment->currency);
 
                     // Verify the amount and currency before marking paid.
