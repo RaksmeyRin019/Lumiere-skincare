@@ -10,16 +10,34 @@ class DatabaseSeeder extends Seeder
 {
     use WithoutModelEvents;
 
-    /**
-     * Seed the application's database.
-     */
+    // /**
+    //  * Seed the application's database.
+    //  */
+    // public function run(): void
+    // {
+    //     // User::factory(10)->create();
+
+    //     User::factory()->create([
+    //         'name' => 'Test User',
+    //         'email' => 'test@example.com',
+    //     ]);
+    // }
+
     public function run(): void
     {
-        // User::factory(10)->create();
-
-        User::factory()->create([
-            'name' => 'Test User',
-            'email' => 'test@example.com',
+        $this->call([
+            UserSeeder::class,
+            CategorySeeder::class,
+            BrandSeeder::class,
+            SkinTypeSeeder::class,
+            IngredientSeeder::class,
+            ProductSeeder::class,
+            CouponSeeder::class,
+            BannerSeeder::class,
+            ReviewSeeder::class,
+            AddressSeeder::class,
+            WishlistSeeder::class,
+            CartSeeder::class,
         ]);
     }
 }
